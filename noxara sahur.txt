@@ -1,0 +1,107 @@
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local VirtualUser = game:GetService("VirtualUser")
+
+local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
+
+local env = (type(getgenv) == "function" and getgenv()) or _G
+if type(env.AutoAfkGemsCleanup) == "function" then
+    pcall(env.AutoAfkGemsCleanup)
+end
+
+env.autoafkgems = {
+    Enabled = true,
+    AutoClaim = true,
+    AntiAfk = true,
+    MinGemsToClaim = 1,
+    MinClaimDelay = 0.4,
+    MaxClaimDelay = 1.2,
+    ClaimCooldown = 3.0,
+    CheckInterval = 5.0
+}
+
+local cfg = env.autoafkgems
+local rng = Random.new()
+local running = true
+local claiming = false
+local lastClaim = 0
+local conns = {}
+local disabledIdled = {}
+
+local Remotes = ReplicatedStorage:WaitForChild("Remotes")
+local RewardRemote = Remotes:WaitForChild("Reward")
+
+local function getAfkReward()
+    local val = LocalPlayer:GetAttribute("AFKReward")
+    if typeof(val) ~= "number" or val ~= val or math.abs(val) == math.huge then
+        return 0
+    end
+    return val
+end
+
+local function tryClaim()
+    if not (running and cfg.Enabled and cfg.AutoClaim) or claiming then return end
+    if not LocalPlayer:GetAttribute("DatabaseLoaded") then return end
+
+    local now = os.clock()
+    if (now - lastClaim) < (cfg.ClaimCooldown or 3.0) then return end
+    if getAfkReward() < (cfg.MinGemsToClaim or 1) then return end
+
+    claiming = true
+    local waitTime = rng:NextNumber(cfg.MinClaimDelay or 0.4, cfg.MaxClaimDelay or 1.2)
+
+    task.delay(waitTime, function()
+        if running and cfg.Enabled and cfg.AutoClaim and getAfkReward() >= (cfg.MinGemsToClaim or 1) then
+            lastClaim = os.clock()
+            pcall(RewardRemote.FireServer, RewardRemote, "AFK")
+        end
+        claiming = false
+    end)
+end
+
+if cfg.AntiAfk and type(getconnections) == "function" then
+    pcall(function()
+        for _, conn in ipairs(getconnections(LocalPlayer.Idled)) do
+            if type(conn.Disable) == "function" then
+                conn:Disable()
+                table.insert(disabledIdled, conn)
+            end
+        end
+    end)
+end
+
+table.insert(conns, LocalPlayer.Idled:Connect(function()
+    if not (running and cfg.Enabled and cfg.AntiAfk) then return end
+    pcall(function()
+        VirtualUser:CaptureController()
+        VirtualUser:ClickButton2(Vector2.new())
+    end)
+end))
+
+table.insert(conns, LocalPlayer:GetAttributeChangedSignal("AFKReward"):Connect(tryClaim))
+table.insert(conns, LocalPlayer:GetAttributeChangedSignal("DatabaseLoaded"):Connect(tryClaim))
+
+task.spawn(function()
+    while running do
+        if cfg.Enabled then
+            tryClaim()
+        end
+        task.wait(cfg.CheckInterval or 5.0)
+    end
+end)
+
+env.AutoAfkGemsCleanup = function()
+    running = false
+    claiming = false
+    for i = #conns, 1, -1 do
+        pcall(conns[i].Disconnect, conns[i])
+        conns[i] = nil
+    end
+    for i = #disabledIdled, 1, -1 do
+        local c = disabledIdled[i]
+        if c and type(c.Enable) == "function" then
+            pcall(c.Enable, c)
+        end
+        disabledIdled[i] = nil
+    end
+end
